@@ -26,7 +26,7 @@ ZOHO_SCOPES = ",".join([
 
 BASE_DIR = Path(__file__).parent
 LOGO_PATH = BASE_DIR / "sy-comms-logo.png"
-POSTCODE_FILE = BASE_DIR / "gb-postcodes.csv.gz"
+POSTCODE_FILE = BASE_DIR / "uk-postcodes.csv.gz"
 
 DEFAULT_ACCOUNTS_URL = "https://accounts.zoho.eu"
 
