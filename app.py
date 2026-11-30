@@ -1613,6 +1613,14 @@ modules = st.multiselect(
     key="map_layers",
 )
 
+# Initialise a local hit-list search after the existing password check.
+if not st.session_state.get("initial_postcode_loaded"):
+    initial_postcode = normalise_postcode(st.query_params.get("postcode", ""))
+    if FULL_POSTCODE.fullmatch(initial_postcode) or POSTCODE_PREFIX.fullmatch(initial_postcode):
+        st.session_state["postcode_input"] = initial_postcode
+        st.session_state["search_values"] = (initial_postcode, "")
+    st.session_state["initial_postcode_loaded"] = True
+
 with st.form("crm_search"):
 
     col1, col2 = st.columns(2)
