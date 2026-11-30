@@ -22,6 +22,7 @@ ZOHO_SCOPES = ",".join([
     "ZohoCRM.modules.leads.READ",
     "ZohoCRM.modules.deals.READ",
     "ZohoCRM.coql.READ",
+    "ZohoCRM.users.READ",
 ])
 
 BASE_DIR = Path(__file__).parent
@@ -58,7 +59,7 @@ def require_password():
         password = ""
 
     if not isinstance(password, str) or not password.strip():
-        st.error("Configure the map password under [access] in Streamlit Secrets.")
+        st.error("Configure the map password in Streamlit Secrets.")
         st.stop()
 
     if not st.session_state.get("authenticated", False):
@@ -98,7 +99,9 @@ require_password()
 # ============================================================
 
 if LOGO_PATH.is_file():
-    logo_col, title_col = st.columns([1, 7], vertical_alignment="center")
+    logo_col, title_col = st.columns(
+        [1, 7], vertical_alignment="center"
+    )
 
     with logo_col:
         st.image(str(LOGO_PATH), width=140)
@@ -150,9 +153,10 @@ def validate_account_name(name):
 
 @st.cache_resource(show_spinner=False)
 def load_postcode_directory():
+
     if not POSTCODE_FILE.is_file():
         raise RuntimeError(
-            "gb-postcodes.csv.gz is missing. Upload it beside app.py in GitHub."
+            "uk-postcodes.csv.gz is missing. Upload it beside app.py."
         )
 
     directory = pd.read_csv(
@@ -181,12 +185,16 @@ def load_postcode_directory():
 
     for column in ("outcode", "postcode_area"):
         directory[column] = (
-            directory[column].fillna("").str.upper().str.strip()
+            directory[column]
+            .fillna("")
+            .str.upper()
+            .str.strip()
         )
 
     directory["latitude"] = pd.to_numeric(
         directory["latitude"], errors="coerce"
     )
+
     directory["longitude"] = pd.to_numeric(
         directory["longitude"], errors="coerce"
     )
@@ -195,9 +203,10 @@ def load_postcode_directory():
         subset=["latitude", "longitude"]
     )
 
-    # Exclude Northern Ireland and Crown Dependencies.
     directory = directory[
-        ~directory["postcode_area"].isin(["BT", "JE", "GY", "IM"])
+        ~directory["postcode_area"].isin(
+            ["BT", "JE", "GY", "IM"]
+        )
     ]
 
     directory = directory[
@@ -212,10 +221,12 @@ def load_postcode_directory():
 
 
 def distance_miles(latitude, longitude, target_lat, target_lon):
+
     earth_radius = 3958.7613
 
     lat1 = math.radians(latitude)
     lon1 = math.radians(longitude)
+
     lat2 = np.radians(target_lat)
     lon2 = np.radians(target_lon)
 
@@ -235,15 +246,18 @@ def distance_miles(latitude, longitude, target_lat, target_lon):
 
 
 def find_search_centre(directory, postcode):
+
     if FULL_POSTCODE.fullmatch(postcode):
+
         if postcode not in directory.index:
             raise RuntimeError(
-                "This postcode was not found in the Great Britain postcode directory."
+                "Postcode not found in the Great Britain directory."
             )
 
         matching = directory.loc[[postcode]]
 
     elif POSTCODE_PREFIX.fullmatch(postcode):
+
         if postcode.isalpha():
             matching = directory[
                 directory["postcode_area"] == postcode
@@ -255,11 +269,13 @@ def find_search_centre(directory, postcode):
 
     else:
         raise RuntimeError(
-            "Enter a postcode or prefix such as TF, TF1 or ST20 0BF."
+            "Enter a postcode or prefix such as TF, SY1 or ST20 0BF."
         )
 
     if matching.empty:
-        raise RuntimeError("No location found for that postcode or prefix.")
+        raise RuntimeError(
+            "No location found for that postcode or prefix."
+        )
 
     return {
         "postcode": postcode,
@@ -270,7 +286,9 @@ def find_search_centre(directory, postcode):
 
 @st.cache_data(ttl=86400, max_entries=64, show_spinner=False)
 def find_nearby_districts(postcode, radius):
+
     directory = load_postcode_directory()
+
     centre = find_search_centre(directory, postcode)
 
     distances = distance_miles(
@@ -299,6 +317,7 @@ def find_nearby_districts(postcode, radius):
 # ============================================================
 
 def request_zoho_token(config, grant_type, credential):
+
     accounts_url = config.get(
         "accounts_url",
         DEFAULT_ACCOUNTS_URL,
@@ -342,21 +361,30 @@ def request_zoho_token(config, grant_type, credential):
 
 
 def show_token_setup(config):
+
     setup_password = config.get("setup_password")
 
     if not isinstance(setup_password, str) or not setup_password:
         return
 
     with st.expander("Zoho token setup"):
+
         st.code(ZOHO_SCOPES, language="text")
 
         with st.form("token_setup", clear_on_submit=True):
-            password = st.text_input("Setup password", type="password")
+
+            password = st.text_input(
+                "Setup password", type="password"
+            )
+
             code = st.text_input(
                 "Zoho authorisation code",
                 type="password",
             )
-            submitted = st.form_submit_button("Generate refresh token")
+
+            submitted = st.form_submit_button(
+                "Generate refresh token"
+            )
 
         if not submitted:
             return
@@ -372,14 +400,22 @@ def show_token_setup(config):
             result = request_zoho_token(
                 config, "authorization_code", code
             )
-        except (RuntimeError, requests.RequestException, ValueError, KeyError):
-            st.error("Token exchange failed. Check your details and generate a fresh code.")
+        except (
+            RuntimeError,
+            requests.RequestException,
+            ValueError,
+            KeyError,
+        ):
+            st.error(
+                "Token exchange failed. Check your details and generate a fresh code."
+            )
             return
 
         refresh_token = result.get("refresh_token")
 
         if refresh_token:
             st.success("Copy this line into Streamlit Secrets.")
+
             st.code(
                 f"refresh_token = {json.dumps(refresh_token)}",
                 language="toml",
@@ -389,10 +425,81 @@ def show_token_setup(config):
 
 
 # ============================================================
-# ZOHO RECORD SEARCH
+# ZOHO USERS
+# ============================================================
+
+def load_zoho_users(session, api_domain):
+
+    users = {}
+    page = 1
+
+    while True:
+
+        response = session.get(
+            f"{api_domain.rstrip('/')}/crm/v8/users",
+            params={
+                "type": "AllUsers",
+                "page": page,
+                "per_page": 200,
+            },
+            timeout=30,
+            allow_redirects=False,
+        )
+
+        if response.status_code == 204:
+            break
+
+        if response.status_code != 200:
+            raise RuntimeError(
+                "Could not retrieve Zoho users. "
+                "Check the ZohoCRM.users.READ scope."
+            )
+
+        payload = response.json()
+
+        for user in payload.get("users", []):
+
+            name = user.get("full_name") or " ".join(
+                filter(None, [
+                    user.get("first_name"),
+                    user.get("last_name"),
+                ])
+            )
+
+            users[str(user["id"])] = name or str(user["id"])
+
+        if not payload.get("info", {}).get("more_records"):
+            break
+
+        page += 1
+
+    return users
+
+
+def get_record_owner(record, users):
+
+    owner = record.get("Owner") or {}
+
+    if not isinstance(owner, dict):
+        owner = {}
+
+    owner_id = str(owner.get("id") or "")
+
+    owner_name = (
+        users.get(owner_id)
+        or owner.get("name")
+        or (f"Owner {owner_id}" if owner_id else "Not set")
+    )
+
+    return owner_id, owner_name
+
+
+# ============================================================
+# ZOHO SEARCH
 # ============================================================
 
 def combine_conditions(conditions, operator):
+
     if not conditions:
         return ""
 
@@ -405,6 +512,7 @@ def combine_conditions(conditions, operator):
 
 
 def query_zoho(session, api_domain, module, fields, criteria):
+
     if not criteria:
         return []
 
@@ -417,6 +525,7 @@ def query_zoho(session, api_domain, module, fields, criteria):
     records = {}
 
     for offset in range(0, 100_000, 2000):
+
         query = (
             f"select {columns} from {module} "
             f"where {criteria} "
@@ -434,6 +543,7 @@ def query_zoho(session, api_domain, module, fields, criteria):
             return list(records.values())
 
         if response.status_code != 200:
+
             try:
                 code = response.json().get("code", "")
             except (ValueError, AttributeError):
@@ -447,7 +557,7 @@ def query_zoho(session, api_domain, module, fields, criteria):
             if response.status_code in (401, 403):
                 raise RuntimeError(
                     f"Zoho denied the {module} search. "
-                    "Check ZohoCRM.coql.READ and the module's read scope."
+                    "Check the CRM module and COQL permissions."
                 )
 
             raise RuntimeError(
@@ -464,7 +574,7 @@ def query_zoho(session, api_domain, module, fields, criteria):
             return list(records.values())
 
     raise RuntimeError(
-        f"Too many {module} match. Reduce the radius or narrow your search."
+        f"Too many {module} match. Reduce the search radius."
     )
 
 
@@ -478,20 +588,25 @@ def search_module(
     districts,
     account_name,
 ):
+
     records = {}
 
     if districts is not None:
+
         batches = [
             districts[index:index + 20]
             for index in range(0, len(districts), 20)
         ]
+
     else:
         batches = [None]
 
     for batch in batches:
+
         conditions = []
 
         if batch:
+
             postcode_conditions = [
                 f"{postcode_field} like '{district}%'"
                 for district in batch
@@ -502,6 +617,7 @@ def search_module(
             )
 
         if account_name:
+
             if not name_field:
                 continue
 
@@ -527,6 +643,7 @@ def search_module(
 
 @st.cache_data(ttl=600, max_entries=32, show_spinner=False)
 def load_crm_records(modules, districts, account_name):
+
     config = st.secrets["zoho"]
 
     validate_account_name(account_name)
@@ -540,17 +657,22 @@ def load_crm_records(modules, districts, account_name):
     api_domain = token.get("api_domain")
 
     if not api_domain:
-        raise RuntimeError("Zoho did not return the CRM API domain.")
+        raise RuntimeError(
+            "Zoho did not return the CRM API domain."
+        )
 
     account_postcode = config.get(
         "account_postcode_field", "Post_Code"
     )
+
     account_type = config.get(
         "account_type_field", "Account_Type"
     )
+
     lead_postcode = config.get(
         "lead_postcode_field", "Zip_Code"
     )
+
     deal_type = config.get(
         "deal_type_field", "Deal_Type"
     )
@@ -569,17 +691,20 @@ def load_crm_records(modules, districts, account_name):
             "Account_Name",
             account_postcode,
             account_type,
+            "Owner",
         ),
         "Leads": (
             "Full_Name",
             "Company",
             lead_postcode,
+            "Owner",
         ),
         "Deals": (
             "Deal_Name",
             "Stage",
             "Account_Name",
             deal_type,
+            "Owner",
         ),
     }
 
@@ -605,17 +730,35 @@ def load_crm_records(modules, districts, account_name):
 
     raw = {}
     errors = []
+    users = {}
 
     with requests.Session() as session:
+
         session.headers["Authorization"] = (
             f"Zoho-oauthtoken {token['access_token']}"
         )
 
+        try:
+            users = load_zoho_users(session, api_domain)
+
+        except (
+            RuntimeError,
+            requests.RequestException,
+            ValueError,
+            KeyError,
+        ):
+            errors.append(
+                "Could not retrieve Zoho owner names. "
+                "Owner IDs will be displayed."
+            )
+
         for module in MODULES:
+
             if module not in requested:
                 continue
 
             try:
+
                 raw[module] = search_module(
                     session,
                     api_domain,
@@ -626,46 +769,83 @@ def load_crm_records(modules, districts, account_name):
                     districts,
                     account_name,
                 )
+
             except RuntimeError as error:
                 errors.append(str(error))
+
             except (
                 requests.RequestException,
                 ValueError,
                 KeyError,
                 TypeError,
             ):
-                errors.append(f"Could not retrieve {module} from Zoho.")
+                errors.append(
+                    f"Could not retrieve {module} from Zoho."
+                )
 
     records = []
     account_locations = {}
 
+    # ACCOUNTS
+
     for account in raw.get("Accounts", []):
+
         account_id = str(account["id"])
+
         postcode = normalise_postcode(
             account.get(account_postcode)
         )
-        category = clean_label(account.get(account_type))
+
+        category = clean_label(
+            account.get(account_type)
+        )
+
+        owner_id, owner_name = get_record_owner(
+            account, users
+        )
 
         account_locations[account_id] = postcode
 
         if "Accounts" in modules:
+
             records.append({
                 "id": f"Accounts:{account_id}",
                 "module": "Accounts",
                 "name": clean_label(
-                    account.get("Account_Name"), "Unnamed account"
+                    account.get("Account_Name"),
+                    "Unnamed account",
                 ),
                 "postcode": postcode,
                 "account_type": category,
-                "detail": f"Account type: {category}",
+                "owner_id": owner_id,
+                "owner": owner_name,
+                "detail": (
+                    f"Account type: {category}"
+                    f" · Owner: {owner_name}"
+                ),
             })
 
+    # LEADS
+
     for lead in raw.get("Leads", []):
-        company = clean_label(lead.get("Company"), "")
+
+        company = clean_label(
+            lead.get("Company"), ""
+        )
+
         name = clean_label(
             lead.get("Full_Name"),
-            company or "Unnamed lead"
+            company or "Unnamed lead",
         )
+
+        owner_id, owner_name = get_record_owner(
+            lead, users
+        )
+
+        details = [
+            company if company != name else "",
+            f"Owner: {owner_name}",
+        ]
 
         records.append({
             "id": f"Leads:{lead['id']}",
@@ -674,10 +854,15 @@ def load_crm_records(modules, districts, account_name):
             "postcode": normalise_postcode(
                 lead.get(lead_postcode)
             ),
-            "detail": company if company != name else "",
+            "owner_id": owner_id,
+            "owner": owner_name,
+            "detail": " · ".join(filter(None, details)),
         })
 
+    # DEALS
+
     for deal in raw.get("Deals", []):
+
         account = deal.get("Account_Name") or {}
 
         if not isinstance(account, dict):
@@ -685,25 +870,36 @@ def load_crm_records(modules, districts, account_name):
 
         stage = clean_label(deal.get("Stage"))
         category = clean_label(deal.get(deal_type))
-        account_name_label = clean_label(account.get("name"), "")
+
+        owner_id, owner_name = get_record_owner(
+            deal, users
+        )
+
+        account_name_label = clean_label(
+            account.get("name"), ""
+        )
 
         details = [
             account_name_label,
             f"Stage: {stage}",
             f"Deal type: {category}",
+            f"Owner: {owner_name}",
         ]
 
         records.append({
             "id": f"Deals:{deal['id']}",
             "module": "Deals",
             "name": clean_label(
-                deal.get("Deal_Name"), "Unnamed deal"
+                deal.get("Deal_Name"),
+                "Unnamed deal",
             ),
             "postcode": account_locations.get(
                 str(account.get("id", "")), ""
             ),
             "stage": stage,
             "deal_type": category,
+            "owner_id": owner_id,
+            "owner": owner_name,
             "detail": " · ".join(filter(None, details)),
         })
 
@@ -715,12 +911,15 @@ def load_crm_records(modules, districts, account_name):
 # ============================================================
 
 def locate_records(records, centre, radius):
+
     directory = load_postcode_directory()
+
     located = []
     missing = 0
     outside = 0
 
     for record in records:
+
         postcode = record["postcode"]
 
         if not postcode or postcode not in directory.index:
@@ -735,6 +934,7 @@ def locate_records(records, centre, radius):
         distance = None
 
         if centre is not None:
+
             distance = float(distance_miles(
                 centre["latitude"],
                 centre["longitude"],
@@ -749,16 +949,82 @@ def locate_records(records, centre, radius):
         located.append({
             **record,
             "location": [latitude, longitude],
-            "distance": round(distance, 1) if distance is not None else None,
+            "distance": (
+                round(distance, 1)
+                if distance is not None
+                else None
+            ),
         })
 
     return sorted(
         located,
         key=lambda record: (
-            record["distance"] if record["distance"] is not None else 0,
+            record["distance"]
+            if record["distance"] is not None
+            else 0,
             record["name"].casefold(),
         ),
     ), missing, outside
+
+
+# ============================================================
+# OWNER FILTERS
+# ============================================================
+
+def select_owner_filters(records, modules):
+
+    owner_filters = {}
+
+    owner_labels = {
+        "Accounts": "Account Owner",
+        "Deals": "Deal Owner",
+        "Leads": "Lead Owner",
+    }
+
+    if not modules:
+        return owner_filters
+
+    st.subheader("Filter by owner")
+
+    columns = st.columns(len(modules))
+
+    for column, module in zip(columns, modules):
+
+        with column:
+
+            owner_options = {
+                record["owner_id"]: record["owner"]
+                for record in records
+                if record["module"] == module
+            }
+
+            select_all = st.checkbox(
+                f"Select all {owner_labels[module].lower()}s",
+                value=True,
+                key=f"all_owners_{module}",
+            )
+
+            chosen = st.multiselect(
+                owner_labels[module],
+                sorted(
+                    owner_options,
+                    key=lambda owner_id: (
+                        owner_options[owner_id].casefold()
+                    ),
+                ),
+                format_func=lambda owner_id: owner_options.get(
+                    owner_id, owner_id
+                ),
+                disabled=select_all,
+                key=f"owner_filter_{module}",
+                placeholder="Choose owners",
+            )
+
+            owner_filters[module] = (
+                None if select_all else set(chosen)
+            )
+
+    return owner_filters
 
 
 # ============================================================
@@ -770,7 +1036,9 @@ MAP_HTML = """
 <html>
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1">
 
     <link rel="stylesheet"
           href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
@@ -818,7 +1086,7 @@ const data = __MAP_DATA__;
 
 if (typeof L === 'undefined') {
     document.getElementById('map').textContent =
-        'Map could not load. Please refresh the page.';
+        'Map could not load. Please refresh.';
 } else {
     drawMap();
 }
@@ -923,7 +1191,9 @@ function drawMap() {
                     parts.push(record.distance + ' miles');
                 }
 
-                item.textContent = parts.filter(Boolean).join(' · ');
+                item.textContent =
+                    parts.filter(Boolean).join(' · ');
+
                 list.append(item);
             }
 
@@ -1011,6 +1281,7 @@ function drawMap() {
 }
 
 </script>
+
 </body>
 </html>
 """
@@ -1039,17 +1310,21 @@ with st.form("crm_search"):
     col1, col2 = st.columns(2)
 
     with col1:
+
         entered_postcode = st.text_input(
             "Postcode or prefix",
-            placeholder="TF, TF1 or ST20 0BF",
+            placeholder="TF, SY1 or ST20 0BF",
             max_chars=12,
+            key="postcode_input",
         )
 
     with col2:
+
         entered_name = st.text_input(
             "Account name",
             placeholder="Search company name",
             max_chars=100,
+            key="account_name_input",
         )
 
     submitted = st.form_submit_button(
@@ -1058,6 +1333,7 @@ with st.form("crm_search"):
     )
 
 if submitted:
+
     st.session_state["search_values"] = (
         normalise_postcode(entered_postcode),
         entered_name.strip(),
@@ -1066,6 +1342,7 @@ if submitted:
 col1, col2 = st.columns([3, 1])
 
 with col1:
+
     radius = st.select_slider(
         "Search radius (miles)",
         options=list(range(10, 101, 10)),
@@ -1073,12 +1350,16 @@ with col1:
     )
 
 with col2:
+
     if st.button("Refresh Zoho records"):
         load_crm_records.clear()
 
-    if st.button("Clear results"):
+    def clear_results():
         st.session_state.pop("search_values", None)
-        st.rerun()
+        st.session_state["postcode_input"] = ""
+        st.session_state["account_name_input"] = ""
+
+    st.button("Clear results", on_click=clear_results)
 
 postcode, account_name = st.session_state.get(
     "search_values", ("", "")
@@ -1094,20 +1375,29 @@ centre = None
 selected = []
 
 if account_name and "Leads" in modules:
+
     st.info(
         "Account name searches cover Accounts and linked Deals. "
         "Clear the account name to include Leads."
     )
 
+
+# ============================================================
+# PERFORM SEARCH
+# ============================================================
+
 if postcode or account_name:
 
     try:
+
         validate_account_name(account_name)
 
         districts = None
 
         if postcode:
+
             with st.spinner("Finding nearby postcode districts…"):
+
                 centre, districts = find_nearby_districts(
                     postcode, radius
                 )
@@ -1117,15 +1407,23 @@ if postcode or account_name:
                 f"{len(districts):,} postcode districts"
             )
 
-        with st.spinner("Searching Zoho CRM…"):
-            records, errors = load_crm_records(
-                active_modules,
-                tuple(districts) if districts is not None else None,
-                account_name,
-            )
+        records = []
+        errors = []
+
+        if active_modules:
+
+            with st.spinner("Searching Zoho CRM…"):
+
+                records, errors = load_crm_records(
+                    active_modules,
+                    tuple(districts)
+                    if districts is not None
+                    else None,
+                    account_name,
+                )
 
         for error in errors:
-            st.error(error)
+            st.warning(error)
 
         located, missing, outside = locate_records(
             records, centre, radius
@@ -1135,7 +1433,11 @@ if postcode or account_name:
         deal_types = []
         deal_stages = []
 
+
+        # ACCOUNT TYPE FILTER
+
         if "Accounts" in active_modules:
+
             account_options = {
                 record["account_type"]
                 for record in located
@@ -1152,10 +1454,15 @@ if postcode or account_name:
                 placeholder="All account types",
             )
 
+
+        # DEAL FILTERS
+
         if "Deals" in active_modules:
+
             type_col, stage_col = st.columns(2)
 
             with type_col:
+
                 deal_types = st.multiselect(
                     "Deal types",
                     sorted({
@@ -1167,6 +1474,7 @@ if postcode or account_name:
                 )
 
             with stage_col:
+
                 deal_stages = st.multiselect(
                     "Deal stages",
                     sorted({
@@ -1177,31 +1485,62 @@ if postcode or account_name:
                     placeholder="All deal stages",
                 )
 
+
+        # OWNER FILTERS
+
+        owner_filters = select_owner_filters(
+            located, active_modules
+        )
+
+
+        # APPLY ALL FILTERS
+
         for record in located:
 
+            allowed_owners = owner_filters.get(
+                record["module"]
+            )
+
+            if allowed_owners is not None:
+
+                if record["owner_id"] not in allowed_owners:
+                    continue
+
             if record["module"] == "Accounts":
+
                 if account_types:
+
                     if record["account_type"] not in account_types:
                         continue
 
             if record["module"] == "Deals":
+
                 if deal_types:
+
                     if record["deal_type"] not in deal_types:
                         continue
 
                 if deal_stages:
+
                     if record["stage"] not in deal_stages:
                         continue
 
             selected.append(record)
 
+
+        # INDIVIDUAL RECORD SELECTION
+
         mode = st.radio(
             "Show on map",
-            ["All matching records", "Select individual records"],
+            [
+                "All matching records",
+                "Select individual records",
+            ],
             horizontal=True,
         )
 
         if mode == "Select individual records":
+
             by_id = {
                 record["id"]: record
                 for record in selected
@@ -1213,30 +1552,42 @@ if postcode or account_name:
                 format_func=lambda record_id: (
                     f"{by_id[record_id]['name']} "
                     f"({by_id[record_id]['module']})"
-                ),
+                ) if record_id in by_id else record_id,
             )
 
             selected = [
                 by_id[record_id]
                 for record_id in chosen
+                if record_id in by_id
             ]
 
-        # Summary metrics
+
+        # SUMMARY METRICS
+
         metric1, metric2, metric3 = st.columns(3)
 
         metric1.metric(
             "Accounts",
-            sum(r["module"] == "Accounts" for r in selected),
+            sum(
+                r["module"] == "Accounts"
+                for r in selected
+            ),
         )
 
         metric2.metric(
             "Leads",
-            sum(r["module"] == "Leads" for r in selected),
+            sum(
+                r["module"] == "Leads"
+                for r in selected
+            ),
         )
 
         metric3.metric(
             "Deals",
-            sum(r["module"] == "Deals" for r in selected),
+            sum(
+                r["module"] == "Deals"
+                for r in selected
+            ),
         )
 
         st.caption(
@@ -1246,6 +1597,7 @@ if postcode or account_name:
         )
 
     except RuntimeError as error:
+
         st.error(str(error))
 
     except (
@@ -1255,13 +1607,17 @@ if postcode or account_name:
         TypeError,
         OSError,
     ):
+
         st.error(
             "The search failed. Check your postcode directory "
             "and Zoho settings, then try again."
         )
 
 else:
-    st.info("Enter a postcode, prefix or account name to begin.")
+
+    st.info(
+        "Enter a postcode, prefix or account name to begin."
+    )
 
 
 # ============================================================
