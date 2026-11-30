@@ -25,6 +25,8 @@ ZOHO_SCOPES = ",".join([
     "ZohoCRM.users.READ",
 ])
 
+CRM_BASE_URL = "https://crm.zoho.eu/crm/org20098805637/tab"
+
 BASE_DIR = Path(__file__).parent
 LOGO_PATH = BASE_DIR / "sy-comms-logo.png"
 POSTCODE_FILE = BASE_DIR / "uk-postcodes.csv.gz"
@@ -68,17 +70,13 @@ def require_password():
             st.image(str(LOGO_PATH), width=150)
 
         st.title("SY Comms CRM Map")
-        st.subheader("Sign in")
 
         with st.form("login", clear_on_submit=True):
             entered = st.text_input("Password", type="password")
             submitted = st.form_submit_button("Sign in", type="primary")
 
         if submitted:
-            if hmac.compare_digest(
-                entered.encode("utf-8"),
-                password.encode("utf-8"),
-            ):
+            if hmac.compare_digest(entered.encode(), password.encode()):
                 st.session_state["authenticated"] = True
                 st.rerun()
 
@@ -133,6 +131,52 @@ def safe_json(value):
     )
 
 
+def crm_record_url(module, record_id):
+    deal_tab = st.secrets["zoho"].get(
+        "deal_crm_tab", "Potentials"
+    )
+
+    tabs = {
+        "Accounts": "Accounts",
+        "Leads": "Leads",
+        "Deals": deal_tab,
+    }
+
+    record_id = str(record_id)
+
+    if not record_id.isdigit():
+        return ""
+
+    tab = tabs[module]
+
+    if not FIELD_NAME.fullmatch(tab):
+        return ""
+
+    return f"{CRM_BASE_URL}/{tab}/{record_id}"
+
+
+def telephone_numbers(*values):
+    numbers = []
+    seen = set()
+
+    for value in values:
+        display = str(value or "").strip()
+
+        dial = re.sub(r"[\s().-]", "", display)
+
+        if not re.fullmatch(r"\+?[0-9]{3,18}", dial):
+            continue
+
+        if dial not in seen:
+            numbers.append({
+                "display": display,
+                "dial": dial,
+            })
+            seen.add(dial)
+
+    return numbers
+
+
 def validate_account_name(name):
     if not name:
         return
@@ -142,8 +186,8 @@ def validate_account_name(name):
         for character in name
     ):
         raise RuntimeError(
-            "Enter at least two characters from the account name. "
-            "For names containing apostrophes, search using part of the name."
+            "Search using at least two characters from the account name. "
+            "For names with apostrophes, use part of the name."
         )
 
 
@@ -215,9 +259,10 @@ def load_postcode_directory():
         & directory["postcode"].str.fullmatch(FULL_POSTCODE)
     ]
 
-    return directory.drop_duplicates(
-        subset=["postcode"]
-    ).set_index("postcode")
+    return (
+        directory.drop_duplicates(subset=["postcode"])
+        .set_index("postcode")
+    )
 
 
 def distance_miles(latitude, longitude, target_lat, target_lon):
@@ -273,9 +318,7 @@ def find_search_centre(directory, postcode):
         )
 
     if matching.empty:
-        raise RuntimeError(
-            "No location found for that postcode or prefix."
-        )
+        raise RuntimeError("No location found for that postcode.")
 
     return {
         "postcode": postcode,
@@ -288,7 +331,6 @@ def find_search_centre(directory, postcode):
 def find_nearby_districts(postcode, radius):
 
     directory = load_postcode_directory()
-
     centre = find_search_centre(directory, postcode)
 
     distances = distance_miles(
@@ -319,8 +361,7 @@ def find_nearby_districts(postcode, radius):
 def request_zoho_token(config, grant_type, credential):
 
     accounts_url = config.get(
-        "accounts_url",
-        DEFAULT_ACCOUNTS_URL,
+        "accounts_url", DEFAULT_ACCOUNTS_URL
     ).strip().rstrip("/")
 
     credential_field = (
@@ -378,8 +419,7 @@ def show_token_setup(config):
             )
 
             code = st.text_input(
-                "Zoho authorisation code",
-                type="password",
+                "Zoho authorisation code", type="password"
             )
 
             submitted = st.form_submit_button(
@@ -390,8 +430,7 @@ def show_token_setup(config):
             return
 
         if not hmac.compare_digest(
-            password.encode(),
-            setup_password.encode(),
+            password.encode(), setup_password.encode()
         ):
             st.error("Incorrect setup password.")
             return
@@ -406,26 +445,26 @@ def show_token_setup(config):
             ValueError,
             KeyError,
         ):
-            st.error(
-                "Token exchange failed. Check your details and generate a fresh code."
-            )
+            st.error("Token exchange failed. Generate a fresh code.")
             return
 
         refresh_token = result.get("refresh_token")
 
         if refresh_token:
+
             st.success("Copy this line into Streamlit Secrets.")
 
             st.code(
                 f"refresh_token = {json.dumps(refresh_token)}",
                 language="toml",
             )
+
         else:
             st.error("Zoho did not return a refresh token.")
 
 
 # ============================================================
-# ZOHO USERS
+# ZOHO USERS AND OWNERS
 # ============================================================
 
 def load_zoho_users(session, api_domain):
@@ -451,8 +490,7 @@ def load_zoho_users(session, api_domain):
 
         if response.status_code != 200:
             raise RuntimeError(
-                "Could not retrieve Zoho users. "
-                "Check the ZohoCRM.users.READ scope."
+                "Could not retrieve Zoho users."
             )
 
         payload = response.json()
@@ -518,9 +556,7 @@ def query_zoho(session, api_domain, module, fields, criteria):
 
     endpoint = f"{api_domain.rstrip('/')}/crm/v8/coql"
 
-    columns = ", ".join(
-        dict.fromkeys(("id", *fields))
-    )
+    columns = ", ".join(dict.fromkeys(("id", *fields)))
 
     records = {}
 
@@ -557,7 +593,7 @@ def query_zoho(session, api_domain, module, fields, criteria):
             if response.status_code in (401, 403):
                 raise RuntimeError(
                     f"Zoho denied the {module} search. "
-                    "Check the CRM module and COQL permissions."
+                    "Check module permissions and COQL scope."
                 )
 
             raise RuntimeError(
@@ -592,12 +628,10 @@ def search_module(
     records = {}
 
     if districts is not None:
-
         batches = [
             districts[index:index + 20]
             for index in range(0, len(districts), 20)
         ]
-
     else:
         batches = [None]
 
@@ -657,9 +691,7 @@ def load_crm_records(modules, districts, account_name):
     api_domain = token.get("api_domain")
 
     if not api_domain:
-        raise RuntimeError(
-            "Zoho did not return the CRM API domain."
-        )
+        raise RuntimeError("Zoho did not return the CRM API domain.")
 
     account_postcode = config.get(
         "account_postcode_field", "Post_Code"
@@ -677,11 +709,26 @@ def load_crm_records(modules, districts, account_name):
         "deal_type_field", "Deal_Type"
     )
 
+    account_phone = config.get(
+        "account_phone_field", "Phone"
+    )
+
+    lead_phone = config.get(
+        "lead_phone_field", "Phone"
+    )
+
+    lead_mobile = config.get(
+        "lead_mobile_field", "Mobile"
+    )
+
     for field in (
         account_postcode,
         account_type,
         lead_postcode,
         deal_type,
+        account_phone,
+        lead_phone,
+        lead_mobile,
     ):
         if not isinstance(field, str) or not FIELD_NAME.fullmatch(field):
             raise RuntimeError("Check your Zoho field API names.")
@@ -691,12 +738,15 @@ def load_crm_records(modules, districts, account_name):
             "Account_Name",
             account_postcode,
             account_type,
+            account_phone,
             "Owner",
         ),
         "Leads": (
             "Full_Name",
             "Company",
             lead_postcode,
+            lead_phone,
+            lead_mobile,
             "Owner",
         ),
         "Deals": (
@@ -730,6 +780,7 @@ def load_crm_records(modules, districts, account_name):
 
     raw = {}
     errors = []
+    failed_modules = set()
     users = {}
 
     with requests.Session() as session:
@@ -749,7 +800,7 @@ def load_crm_records(modules, districts, account_name):
         ):
             errors.append(
                 "Could not retrieve Zoho owner names. "
-                "Owner IDs will be displayed."
+                "Owner IDs may be displayed."
             )
 
         for module in MODULES:
@@ -772,6 +823,7 @@ def load_crm_records(modules, districts, account_name):
 
             except RuntimeError as error:
                 errors.append(str(error))
+                failed_modules.add(module)
 
             except (
                 requests.RequestException,
@@ -782,9 +834,10 @@ def load_crm_records(modules, districts, account_name):
                 errors.append(
                     f"Could not retrieve {module} from Zoho."
                 )
+                failed_modules.add(module)
 
     records = []
-    account_locations = {}
+    account_lookup = {}
 
     # ACCOUNTS
 
@@ -796,15 +849,23 @@ def load_crm_records(modules, districts, account_name):
             account.get(account_postcode)
         )
 
-        category = clean_label(
-            account.get(account_type)
-        )
+        category = clean_label(account.get(account_type))
 
         owner_id, owner_name = get_record_owner(
             account, users
         )
 
-        account_locations[account_id] = postcode
+        phones = telephone_numbers(
+            account.get(account_phone)
+        )
+
+        account_lookup[account_id] = {
+            "postcode": postcode,
+            "phones": phones,
+            "name": clean_label(
+                account.get("Account_Name"), ""
+            ),
+        }
 
         if "Accounts" in modules:
 
@@ -819,6 +880,8 @@ def load_crm_records(modules, districts, account_name):
                 "account_type": category,
                 "owner_id": owner_id,
                 "owner": owner_name,
+                "phones": phones,
+                "url": crm_record_url("Accounts", account_id),
                 "detail": (
                     f"Account type: {category}"
                     f" · Owner: {owner_name}"
@@ -828,6 +891,8 @@ def load_crm_records(modules, districts, account_name):
     # LEADS
 
     for lead in raw.get("Leads", []):
+
+        lead_id = str(lead["id"])
 
         company = clean_label(
             lead.get("Company"), ""
@@ -842,20 +907,28 @@ def load_crm_records(modules, districts, account_name):
             lead, users
         )
 
+        phones = telephone_numbers(
+            lead.get(lead_phone),
+            lead.get(lead_mobile),
+        )
+
         details = [
             company if company != name else "",
             f"Owner: {owner_name}",
         ]
 
         records.append({
-            "id": f"Leads:{lead['id']}",
+            "id": f"Leads:{lead_id}",
             "module": "Leads",
             "name": name,
+            "company": company,
             "postcode": normalise_postcode(
                 lead.get(lead_postcode)
             ),
             "owner_id": owner_id,
             "owner": owner_name,
+            "phones": phones,
+            "url": crm_record_url("Leads", lead_id),
             "detail": " · ".join(filter(None, details)),
         })
 
@@ -863,10 +936,14 @@ def load_crm_records(modules, districts, account_name):
 
     for deal in raw.get("Deals", []):
 
+        deal_id = str(deal["id"])
         account = deal.get("Account_Name") or {}
 
         if not isinstance(account, dict):
             account = {}
+
+        linked_id = str(account.get("id") or "")
+        linked = account_lookup.get(linked_id, {})
 
         stage = clean_label(deal.get("Stage"))
         category = clean_label(deal.get(deal_type))
@@ -875,8 +952,9 @@ def load_crm_records(modules, districts, account_name):
             deal, users
         )
 
-        account_name_label = clean_label(
-            account.get("name"), ""
+        account_name_label = (
+            linked.get("name")
+            or clean_label(account.get("name"), "")
         )
 
         details = [
@@ -887,23 +965,26 @@ def load_crm_records(modules, districts, account_name):
         ]
 
         records.append({
-            "id": f"Deals:{deal['id']}",
+            "id": f"Deals:{deal_id}",
             "module": "Deals",
             "name": clean_label(
-                deal.get("Deal_Name"),
-                "Unnamed deal",
+                deal.get("Deal_Name"), "Unnamed deal"
             ),
-            "postcode": account_locations.get(
-                str(account.get("id", "")), ""
-            ),
+            "company": account_name_label,
+            "postcode": linked.get("postcode", ""),
             "stage": stage,
             "deal_type": category,
             "owner_id": owner_id,
             "owner": owner_name,
+            "phones": linked.get("phones", []),
+            "url": crm_record_url("Deals", deal_id),
             "detail": " · ".join(filter(None, details)),
         })
 
-    return records, errors
+    if "Accounts" in failed_modules and "Deals" in modules:
+        failed_modules.add("Deals")
+
+    return records, errors, failed_modules
 
 
 # ============================================================
@@ -1008,13 +1089,11 @@ def select_owner_filters(records, modules):
                 owner_labels[module],
                 sorted(
                     owner_options,
-                    key=lambda owner_id: (
-                        owner_options[owner_id].casefold()
-                    ),
+                    key=lambda owner_id:
+                        owner_options[owner_id].casefold(),
                 ),
-                format_func=lambda owner_id: owner_options.get(
-                    owner_id, owner_id
-                ),
+                format_func=lambda owner_id:
+                    owner_options.get(owner_id, owner_id),
                 disabled=select_all,
                 key=f"owner_filter_{module}",
                 placeholder="Choose owners",
@@ -1028,6 +1107,128 @@ def select_owner_filters(records, modules):
 
 
 # ============================================================
+# CLICKABLE DASHBOARD
+# ============================================================
+
+def open_module_results(module):
+
+    layers = st.session_state.get("map_layers", [])
+
+    if module not in layers:
+        st.session_state["map_layers"] = [
+            item for item in MODULES
+            if item in layers or item == module
+        ]
+
+    st.session_state["view_records"] = module
+
+
+def show_dashboard(records, modules, failed_modules, account_name):
+
+    columns = st.columns(3)
+
+    for column, module in zip(columns, MODULES):
+
+        matching = [
+            record for record in records
+            if record["module"] == module
+        ]
+
+        with column:
+
+            with st.container(border=True):
+
+                st.markdown(f"**{module}**")
+
+                unavailable = (
+                    bool(account_name) and module == "Leads"
+                )
+
+                if unavailable:
+                    title = "Clear account name"
+                elif module not in modules:
+                    title = "Enable layer"
+                elif module in failed_modules:
+                    title = "Search failed"
+                else:
+                    title = f"{len(matching):,} — View records"
+
+                st.button(
+                    title,
+                    key=f"dashboard_{module}",
+                    use_container_width=True,
+                    on_click=open_module_results,
+                    args=(module,),
+                    disabled=unavailable,
+                )
+
+    view_module = st.session_state.get("view_records")
+
+    if view_module not in modules:
+        return
+
+    st.subheader(f"{view_module} — Search results")
+
+    if st.button("Close results"):
+        st.session_state.pop("view_records", None)
+        st.rerun()
+
+    rows = []
+
+    for record in records:
+
+        if record["module"] != view_module:
+            continue
+
+        row = {
+            "Name": record["name"],
+            "Postcode": record["postcode"],
+            "Owner": record["owner"],
+            "Telephone": " / ".join(
+                phone["display"]
+                for phone in record["phones"]
+            ),
+            "Distance (miles)": record["distance"],
+        }
+
+        if view_module == "Accounts":
+            row["Account Type"] = record["account_type"]
+
+        if view_module == "Leads":
+            row["Company"] = record.get("company", "")
+
+        if view_module == "Deals":
+            row["Account"] = record.get("company", "")
+            row["Deal Type"] = record["deal_type"]
+            row["Deal Stage"] = record["stage"]
+
+        row["Zoho CRM"] = record["url"]
+
+        rows.append(row)
+
+    if rows:
+        st.dataframe(
+            pd.DataFrame(rows),
+            hide_index=True,
+            use_container_width=True,
+            column_config={
+                "Zoho CRM": st.column_config.LinkColumn(
+                    "Zoho CRM",
+                    display_text="Open record",
+                ),
+                "Distance (miles)": st.column_config.NumberColumn(
+                    "Distance (miles)",
+                    format="%.1f",
+                ),
+            },
+        )
+    elif view_module in failed_modules:
+        st.warning("This module's search failed. Refresh Zoho records.")
+    else:
+        st.info("No records match the current filters.")
+
+
+# ============================================================
 # MAP HTML
 # ============================================================
 
@@ -1036,7 +1237,6 @@ MAP_HTML = """
 <html>
 <head>
     <meta charset="utf-8">
-
     <meta name="viewport"
           content="width=device-width, initial-scale=1">
 
@@ -1044,6 +1244,7 @@ MAP_HTML = """
           href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 
     <style>
+
         body {
             margin: 0;
             font-family: Arial, sans-serif;
@@ -1056,12 +1257,66 @@ MAP_HTML = """
             border: 1px solid #ded7ee;
         }
 
+        .leaflet-popup-content {
+            min-width: 240px;
+        }
+
         .leaflet-popup-content strong {
             color: #35217a;
         }
 
-        .leaflet-control-layers {
-            border-radius: 10px;
+        .popup-record {
+            padding: 12px 0;
+            border-bottom: 1px solid #e5e0ef;
+        }
+
+        .popup-record:last-child {
+            border-bottom: 0;
+        }
+
+        .record-title {
+            font-weight: bold;
+            color: #35217a;
+            font-size: 14px;
+            margin-bottom: 6px;
+        }
+
+        .record-detail {
+            color: #555;
+            font-size: 12px;
+            line-height: 1.5;
+        }
+
+        .popup-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 10px;
+        }
+
+        .crm-link,
+        .dial-link {
+            display: inline-block;
+            padding: 7px 9px;
+            border-radius: 5px;
+            text-decoration: none;
+            font-weight: bold;
+            font-size: 11px;
+        }
+
+        .leaflet-container a.crm-link {
+            background: #35217a;
+            color: white;
+        }
+
+        .leaflet-container a.dial-link {
+            background: #e7f3ed;
+            color: #166534;
+        }
+
+        .no-phone {
+            font-size: 11px;
+            color: #777;
         }
 
         .layer-dot {
@@ -1071,6 +1326,7 @@ MAP_HTML = """
             border-radius: 50%;
             margin-right: 5px;
         }
+
     </style>
 </head>
 
@@ -1089,6 +1345,90 @@ if (typeof L === 'undefined') {
         'Map could not load. Please refresh.';
 } else {
     drawMap();
+}
+
+function buildPopup(module, records) {
+
+    const popup = document.createElement('div');
+
+    const heading = document.createElement('strong');
+    heading.textContent = module;
+    popup.append(heading);
+
+    for (const record of records) {
+
+        const container = document.createElement('div');
+        container.className = 'popup-record';
+
+        const title = document.createElement('div');
+        title.className = 'record-title';
+        title.textContent = record.name;
+        container.append(title);
+
+        const details = document.createElement('div');
+        details.className = 'record-detail';
+
+        const parts = [
+            record.postcode,
+            record.detail
+        ];
+
+        if (record.distance !== null) {
+            parts.push(record.distance + ' miles');
+        }
+
+        details.textContent = parts.filter(Boolean).join(' · ');
+        container.append(details);
+
+        const actions = document.createElement('div');
+        actions.className = 'popup-actions';
+
+        for (const phone of record.phones) {
+
+            if (!/^[+]?[0-9]{3,18}$/.test(phone.dial)) {
+                continue;
+            }
+
+            const call = document.createElement('a');
+            call.className = 'dial-link';
+            call.href = 'tel:' + phone.dial;
+            call.textContent = '☎ ' + phone.display;
+
+            if (module === 'Deals') {
+                call.title = 'Call the linked Account';
+            } else {
+                call.title = 'Click to dial';
+            }
+
+            actions.append(call);
+        }
+
+        if (record.url) {
+
+            const link = document.createElement('a');
+            link.className = 'crm-link';
+            link.href = record.url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.textContent = 'Open in Zoho ↗';
+
+            actions.append(link);
+        }
+
+        container.append(actions);
+
+        if (!record.phones.length) {
+
+            const missing = document.createElement('p');
+            missing.className = 'no-phone';
+            missing.textContent = 'No telephone number available';
+            container.append(missing);
+        }
+
+        popup.append(container);
+    }
+
+    return popup;
 }
 
 function drawMap() {
@@ -1169,36 +1509,6 @@ function drawMap() {
 
             const location = records[0].location;
 
-            const popup = document.createElement('div');
-            const heading = document.createElement('strong');
-
-            heading.textContent = module;
-            popup.append(heading);
-
-            const list = document.createElement('ul');
-
-            for (const record of records) {
-
-                const item = document.createElement('li');
-
-                const parts = [
-                    record.name,
-                    record.postcode,
-                    record.detail
-                ];
-
-                if (record.distance !== null) {
-                    parts.push(record.distance + ' miles');
-                }
-
-                item.textContent =
-                    parts.filter(Boolean).join(' · ');
-
-                list.append(item);
-            }
-
-            popup.append(list);
-
             L.circleMarker(location, {
                 radius: shared ? radii[module] : 8,
                 color: colours[module],
@@ -1207,7 +1517,10 @@ function drawMap() {
                 fillOpacity: 0.75,
                 weight: 3
             })
-            .bindPopup(popup, { maxHeight: 260 })
+            .bindPopup(buildPopup(module, records), {
+                maxHeight: 350,
+                maxWidth: 360
+            })
             .addTo(layers[module]);
 
             bounds.extend(location);
@@ -1248,20 +1561,14 @@ function drawMap() {
 
         map.fitBounds(
             circle.getBounds(),
-            {
-                padding: [25, 25],
-                maxZoom: 14
-            }
+            { padding: [25, 25], maxZoom: 14 }
         );
 
     } else if (bounds.isValid()) {
 
         map.fitBounds(
             bounds,
-            {
-                padding: [35, 35],
-                maxZoom: 14
-            }
+            { padding: [35, 35], maxZoom: 14 }
         );
     }
 
@@ -1302,7 +1609,8 @@ show_token_setup(config)
 modules = st.multiselect(
     "Map layers",
     MODULES,
-    default=["Accounts"],
+    default=list(MODULES),
+    key="map_layers",
 )
 
 with st.form("crm_search"):
@@ -1356,6 +1664,7 @@ with col2:
 
     def clear_results():
         st.session_state.pop("search_values", None)
+        st.session_state.pop("view_records", None)
         st.session_state["postcode_input"] = ""
         st.session_state["account_name_input"] = ""
 
@@ -1373,6 +1682,7 @@ active_modules = tuple(
 
 centre = None
 selected = []
+failed_modules = set()
 
 if account_name and "Leads" in modules:
 
@@ -1414,7 +1724,7 @@ if postcode or account_name:
 
             with st.spinner("Searching Zoho CRM…"):
 
-                records, errors = load_crm_records(
+                records, errors, failed_modules = load_crm_records(
                     active_modules,
                     tuple(districts)
                     if districts is not None
@@ -1432,7 +1742,6 @@ if postcode or account_name:
         account_types = []
         deal_types = []
         deal_stages = []
-
 
         # ACCOUNT TYPE FILTER
 
@@ -1453,7 +1762,6 @@ if postcode or account_name:
                 sorted(account_options, key=str.casefold),
                 placeholder="All account types",
             )
-
 
         # DEAL FILTERS
 
@@ -1485,13 +1793,11 @@ if postcode or account_name:
                     placeholder="All deal stages",
                 )
 
-
         # OWNER FILTERS
 
         owner_filters = select_owner_filters(
             located, active_modules
         )
-
 
         # APPLY ALL FILTERS
 
@@ -1502,31 +1808,26 @@ if postcode or account_name:
             )
 
             if allowed_owners is not None:
-
                 if record["owner_id"] not in allowed_owners:
                     continue
 
             if record["module"] == "Accounts":
 
                 if account_types:
-
                     if record["account_type"] not in account_types:
                         continue
 
             if record["module"] == "Deals":
 
                 if deal_types:
-
                     if record["deal_type"] not in deal_types:
                         continue
 
                 if deal_stages:
-
                     if record["stage"] not in deal_stages:
                         continue
 
             selected.append(record)
-
 
         # INDIVIDUAL RECORD SELECTION
 
@@ -1561,33 +1862,13 @@ if postcode or account_name:
                 if record_id in by_id
             ]
 
+        # CLICKABLE DASHBOARD
 
-        # SUMMARY METRICS
-
-        metric1, metric2, metric3 = st.columns(3)
-
-        metric1.metric(
-            "Accounts",
-            sum(
-                r["module"] == "Accounts"
-                for r in selected
-            ),
-        )
-
-        metric2.metric(
-            "Leads",
-            sum(
-                r["module"] == "Leads"
-                for r in selected
-            ),
-        )
-
-        metric3.metric(
-            "Deals",
-            sum(
-                r["module"] == "Deals"
-                for r in selected
-            ),
+        show_dashboard(
+            selected,
+            active_modules,
+            failed_modules,
+            account_name,
         )
 
         st.caption(
@@ -1633,6 +1914,8 @@ map_data = {
             "detail": record["detail"],
             "location": record["location"],
             "distance": record["distance"],
+            "phones": record["phones"],
+            "url": record["url"],
         }
         for record in selected
     ],
